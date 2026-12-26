@@ -14,6 +14,7 @@ class Locations:
         self.db = db
         self.offline = settings.offline_seconds
         self.geo_recoveries = 0
+        self.last_lookup = None
         self.redis = None
         if settings.redis_url:
             import redis
@@ -68,13 +69,16 @@ class Locations:
                 return online
                 """, 2, "tomato:geo", "tomato:seen", lng, lat, radius, cutoff)
             if ids:
-                return self.distances(ids, lat, lng, radius, cutoff)
+                matches = self.distances(ids, lat, lng, radius, cutoff)
+                self.last_lookup = "matched" if matches else "stale_or_moved"
+                return matches
             # Recover from a missing GEO index using active heartbeats only.
             # The expiring hash must independently confirm freshness and radius.
             active = self.redis.zrangebyscore("tomato:seen", f"({cutoff}", "+inf")
             matches = self.distances(active, lat, lng, radius, cutoff)
             if matches:
                 self.geo_recoveries += 1
+            self.last_lookup = "recovered" if matches else ("outside_radius" if active else "empty")
             return matches
         rows = tx.all("SELECT * FROM local_locations WHERE seen_at>?", (cutoff,))
         matches = [(r["rider_id"], distance_km(lat, lng, r["lat"], r["lng"])) for r in rows]

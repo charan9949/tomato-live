@@ -181,6 +181,7 @@ class Integration(unittest.TestCase):
         from unittest.mock import Mock
         with TestClient(create_app(replace(self.s, run_worker=True))) as client:
             self.assertTrue(client.get("/health").json()["worker_alive"])
+            self.assertEqual(client.get("/health").json()["dispatch"]["due"], 0)
             client.app.state.worker_thread = Mock()
             client.app.state.worker_thread.is_alive.return_value = False
             self.assertEqual(client.get("/health").status_code, 503)
@@ -189,9 +190,10 @@ class Integration(unittest.TestCase):
         oldest, newer = self.ready(), self.ready()
         with self.app.state.db.tx(write=True) as tx:
             tx.execute("UPDATE orders SET ready_at=? WHERE id=?", (time.time()-90, oldest))
-            tx.execute("UPDATE dispatch_jobs SET run_at=0 WHERE order_id=?", (newer,))
+            tx.execute("UPDATE dispatch_jobs SET run_at=? WHERE order_id=?", (time.time()-.2, newer))
             self.assertEqual(self.worker.next_job(tx, time.time())["order_id"], newer)
-        self.worker.surge_threshold = 2
+            self.worker.surge_threshold = 2
+            self.assertEqual(self.worker.next_job(tx, time.time()+2)["order_id"], newer)
         self.worker.step()
         self.assertEqual(self.offers(self.riders[0])[0]["order_id"], oldest)
 

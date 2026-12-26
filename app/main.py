@@ -136,7 +136,8 @@ def create_app(settings=None):
             fail("UNAVAILABLE", "Dispatch worker stopped.", 503)
         try:
             with db.tx() as tx:
-                tx.one("SELECT 1 AS ok")
+                queue_state = tx.one("""SELECT COUNT(*) AS due, MIN(run_at) AS first_due
+                                        FROM dispatch_jobs WHERE run_at<=?""", (time.time(),))
             if locations.redis:
                 locations.redis.ping()
         except Exception:
@@ -146,6 +147,12 @@ def create_app(settings=None):
                 "eval_enabled": settings.eval_enabled, "embedded_worker": settings.run_worker,
                 "worker_alive": worker_alive,
                 "dispatch": {"last_result": worker.last_result,
+                             "due": queue_state["due"],
+                             "lag_seconds": round(time.time()-queue_state["first_due"], 2)
+                             if queue_state["first_due"] is not None else 0,
+                             "jobs_processed": worker.jobs_processed,
+                             "offers_created": worker.offers_created,
+                             "last_lookup": locations.last_lookup,
                              "geo_recoveries": locations.geo_recoveries,
                              "seconds_since_poll": round(time.monotonic()-worker.last_progress, 2),
                              "failures": worker.failures, "last_failure": worker.last_failure}

@@ -34,6 +34,9 @@ class Dispatcher:
                         ORDER BY run_at,order_id LIMIT ?""", (now, self.surge_threshold))
         if len(due) < self.surge_threshold:
             return due[0] if due else None
+        # Do not let older READY timestamps displace a due job indefinitely.
+        if now - due[0]["run_at"] >= 1:
+            return due[0]
         # During a surge give scarce slots to the longest waiting ready orders.
         # A retry keeps its original ready_at but cannot jump outside this window.
         params = tuple(row["order_id"] for row in due)
@@ -48,6 +51,8 @@ class Dispatcher:
         self.last_result = "starting"
         self.failures = 0
         self.last_failure = None
+        self.jobs_processed = 0
+        self.offers_created = 0
 
     def compatible_route(self, tx, rider, order, now):
         radius = self.settings.batch_route_km
@@ -69,7 +74,11 @@ class Dispatcher:
                 now = time.time()
                 selected = self.next_job(tx, now)
                 if selected:
-                    self.process(tx, selected["order_id"], now)
+                    offered = self.process(tx, selected["order_id"], now)
+            if selected:
+                self.jobs_processed += 1
+                if offered:
+                    self.offers_created += 1
         except Exception as exc:
             self.failures += 1
             self.last_failure = type(exc).__name__
@@ -114,7 +123,7 @@ class Dispatcher:
                           VALUES(?,?,?,'PENDING',?,?)""", (str(uuid.uuid4()), oid, rider, offered_at, deadline))
             queue(tx, oid, deadline)
             self.last_result = "offered"
-            return
+            return True
         # No rider yet: retry later. A job is never lost on process restart.
         queue(tx, oid, now+2)
         self.last_result = "no_capacity" if nearby else "no_online_riders"
