@@ -2,6 +2,10 @@
 
 A backend for asynchronous food-order dispatch, payment gating, rider GPS pings, and live order tracking. Built for the Tomato Live Round 2 backend brief.
 
+[Railway API docs](https://tomato-live-production-2ed206a7.up.railway.app/docs) · [Health](https://tomato-live-production-2ed206a7.up.railway.app/health) · [Test evidence](VERIFICATION_REPORT.md)
+
+Run `python -m scripts.check_contract --url <base-url>` with the test provider's `WEBHOOK_SECRET` in the process environment. This creates new actors and a paid test order, waits for a real offer timeout and offline cutoff, and verifies tracking privacy after delivery. Allow at least 100 seconds. Keep other tests away from its coordinates. For load tests use `python -m scripts.simulate --url <base-url> --orders 300 --riders 100 --timeout 120 --center -29.7 124.8`. Choose a separate area for each run. Test records persist.
+
 ## Quick start (Windows / macOS / Linux)
 
 ### Option A — Docker: PostgreSQL + Redis (recommended)
@@ -164,18 +168,20 @@ See DEPLOYMENT.md for full steps. Use paid or otherwise reliably always-on hosti
 |---|---|---|
 | M1 JWT roles, validation, error format | Yes | Local integration tests |
 | M2 state machine, idempotency | Yes | Concurrent local test |
-| M3 Redis GEO and 60-second heartbeat | Yes; SQLite fallback | Local fallback tested; Redis deployment test required |
-| M4 Durable queue worker, capacity, nearest rider, expiration | Yes | Local concurrency/timeout tests; production test required |
-| M5 SSE, GPS and ETA | Yes | Terminal SSE + ETA tests; live streaming test recommended |
+| M3 Redis GEO and 60-second heartbeat | Yes, SQLite fallback | Railway rider online at 57s and offline by 61s |
+| M4 Durable queue worker, capacity, nearest rider, expiration | Yes | Local races and Railway simulator, see report |
+| M5 SSE, GPS and ETA | Yes | Railway GPS movement changed ETA from 596 to 30 seconds |
 | M6 HMAC payment, event ID replay and payment gate | Yes | Local tests |
 | M7 grounded support via callable tools, ops reason code | Yes, deterministic router + optional model tool selection | Local data-grounding tests; no external LLM by default |
 | G1 Integration tests | Yes | `python -m unittest discover -v` |
 | G2 200-order/100-rider simulator | Yes | See TEST_RESULTS.md |
 | Bonus Rate limit | Yes | Per actor, Redis fixed window; local fallback |
 | Bonus Route proximity batching | Optional | Set BATCH_ROUTE_KM=2; proximity heuristic, not optimal routing |
-| Bonus Surge-aware assignment | Not implemented | Future work |
+| Bonus Surge-aware assignment | Prioritize longest READY wait among 16 due jobs under load | Local regression test |
 
-## AI usage log (honest starting point — update after your own work)
+## AI usage log
+
+- Antigravity assisted during the earlier project work. Codex reviewed the official brief, ran isolated local and Railway tests, and updated dispatch prioritization, GPS privacy, worker health, tests and documentation.
 
 - ChatGPT drafted the initial architecture, source code, tests, simulator and documentation from the supplied competition brief.
 - ChatGPT ran the available local integration tests and a local load simulator; see TEST_RESULTS.md for actual results.

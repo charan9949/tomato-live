@@ -71,6 +71,7 @@ def create_app(settings=None):
         if settings.run_worker:
             thread = threading.Thread(target=worker.run_forever, args=(stop,), name="dispatch-worker", daemon=True)
             thread.start()
+        app.state.worker_thread = thread
         try:
             yield
         finally:
@@ -130,6 +131,9 @@ def create_app(settings=None):
     @app.get("/health")
     @app.get("/api/health")
     def health():
+        worker_alive = app.state.worker_thread.is_alive() if settings.run_worker else None
+        if settings.run_worker and not worker_alive:
+            fail("UNAVAILABLE", "Dispatch worker stopped.", 503)
         try:
             with db.tx() as tx:
                 tx.one("SELECT 1 AS ok")
@@ -139,7 +143,8 @@ def create_app(settings=None):
             fail("UNAVAILABLE", "Database or location store unavailable.", 503)
         return {"status": "ok", "database": "postgresql" if db.pg else "sqlite",
                 "location_store": "redis" if locations.redis else "sqlite",
-                "eval_enabled": settings.eval_enabled, "embedded_worker": settings.run_worker}
+                "eval_enabled": settings.eval_enabled, "embedded_worker": settings.run_worker,
+                "worker_alive": worker_alive}
 
     @app.post("/api/eval/actors")
     def actors(data: ActorRequest):

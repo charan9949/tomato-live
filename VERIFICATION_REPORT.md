@@ -1,6 +1,26 @@
 # Tomato Live Backend — Verification Report
 
-**Updated:** 26 December 2026  
+## 27 December 2026 · Competition checks
+
+These measurements use the repository simulator. The official evaluator may use different clients, locations and timing. Each run used fresh fixtures. Railway results below were measured before the GPS privacy, worker health and surge update.
+
+| Check | Observed result |
+|---|---|
+| Railway health and docs | PostgreSQL query and Redis ping passed, evaluation enabled, Swagger accessible |
+| Contract | Fresh actor shapes, ownership, invalid input, idempotent retry and conflict, unpaid and illegal transitions checked |
+| Payments | Valid signed event accepted, forgery rejected with 401, replay rejected with 409 |
+| Dispatch | Nearest offer observed at 0.27s, reassignment at 30.4s, late acceptance rejected, four concurrent retries agreed on rider |
+| SSE and support | ETA fell from 596s to 30s. In-transit at 57s of silence, offline by 61s with no ETA. Delivered state confirmed |
+| Railway 300 orders / 100 riders | 300 verified, last delivery 72.958s, full audit 77.18s, 1,117 pings, zero reported errors or assignment/capacity violations |
+| Railway 200 orders / 100 riders | DNS failure, then an unsuccessful run with 109 confirmed creates and zero confirmed READY. After connectivity recovered, 24 concurrent requests delivered 200/200 in 90.763s, full audit 97s, 950 pings and zero errors or violations |
+| Railway GPS limit | 120 successful requests and one HTTP 429 for a fresh rider |
+| Updated local code | 12 integration tests passed including admin JWT, dispatch races, batching, surge priority, terminal GPS privacy and worker health. SQLite simulation verified 300/300, last delivery 72.074s, audit 83.76s |
+
+Live admin login and external model routing were not tested. The simulator checks observed assignments and final order state. It does not capture every internal transaction. The repository was publicly visible via the GitHub API, created 2026-12-26T17:25:34Z. Brief unlock time remains unknown.
+
+## Historical local report · 26 December 2026
+
+The deployment and Git notes below describe the earlier workspace only.
 **Environment:** Windows + Docker Desktop `29.10.2` (WSL 2) + Docker Compose `v5.8.1`  
 **Stack verified:** FastAPI `0.168.5` (Python 3.12 container), PostgreSQL `16-alpine`, Redis `7-alpine` (plus earlier local SQLite fallback verification on Python 3.14.3)  
 **Secrets notice:** No secret values (`JWT_SECRET`, `ADMIN_KEY`, `WEBHOOK_SECRET`) are stored in this report. `.env` is ignored by `.gitignore` and `.dockerignore`.

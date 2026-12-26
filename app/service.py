@@ -234,10 +234,11 @@ class Service:
             row = get_order(tx, oid)
             authorize_order(actor, row)
             order = dict(row)
-        location = self.locations.get(order["rider_id"])
         eta = None
         now = time.time()
         status = order["status"]
+        # A completed order must never reveal the rider's next trip.
+        location = self.locations.get(order["rider_id"]) if status in ("READY", "PICKED_UP") else None
         if status == "DELIVERED":
             eta = 0
         elif status in ("READY", "PICKED_UP") and location and location["online"]:

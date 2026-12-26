@@ -26,6 +26,21 @@ def active_load(tx, rider_id, now, exclude_offer=None):
 
 
 class Dispatcher:
+    # Bound the queue scan even when the city has a large backlog.
+    surge_threshold = 16
+
+    def next_job(self, tx, now):
+        due = tx.all("""SELECT order_id FROM dispatch_jobs WHERE run_at<=?
+                        ORDER BY run_at,order_id LIMIT ?""", (now, self.surge_threshold))
+        if len(due) < self.surge_threshold:
+            return due[0] if due else None
+        # During a surge give scarce slots to the longest waiting ready orders.
+        # A retry keeps its original ready_at but cannot jump outside this window.
+        params = tuple(row["order_id"] for row in due)
+        placeholders = ",".join("?" for _ in params)
+        return tx.one(f"""SELECT id AS order_id FROM orders WHERE id IN ({placeholders})
+                          ORDER BY ready_at,id LIMIT 1""", params) or due[0]
+
     def __init__(self, settings, db, locations):
         self.settings, self.db, self.locations = settings, db, locations
 
@@ -43,9 +58,9 @@ class Dispatcher:
         return True
 
     def step(self):
-        now = time.time()
         with self.db.tx(write=True) as tx:
-            job = tx.one("SELECT * FROM dispatch_jobs WHERE run_at<=? ORDER BY run_at,order_id LIMIT 1", (now,))
+            now = time.time()
+            job = self.next_job(tx, now)
             if not job:
                 return False
             oid = job["order_id"]
@@ -71,9 +86,10 @@ class Dispatcher:
                     continue
                 if not self.compatible_route(tx, rider, order, now):
                     continue
-                deadline = now+self.settings.offer_seconds
+                offered_at = time.time()
+                deadline = offered_at+self.settings.offer_seconds
                 tx.execute("""INSERT INTO offers(id,order_id,rider_id,state,created_at,expires_at)
-                              VALUES(?,?,?,'PENDING',?,?)""", (str(uuid.uuid4()), oid, rider, now, deadline))
+                              VALUES(?,?,?,'PENDING',?,?)""", (str(uuid.uuid4()), oid, rider, offered_at, deadline))
                 queue(tx, oid, deadline)
                 return True
             # No rider yet: retry later. A job is never lost on process restart.

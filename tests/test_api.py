@@ -130,8 +130,62 @@ class Integration(unittest.TestCase):
         result = json.loads(track.text.removeprefix("data: ").strip())
         self.assertEqual(result["status"], "DELIVERED")
         self.assertEqual(result["eta_seconds"], 0)
+        self.assertIsNone(result["location"])
+        self.assertIsNone(result["rider_location"])
         with self.app.state.db.tx() as tx:
             self.assertEqual(tx.one("SELECT COUNT(*) AS n FROM offers WHERE state='ACCEPTED'")["n"], 1)
+
+    def test_cancelled_order_stops_sharing_gps(self):
+        oid = self.ready()
+        self.worker.step()
+        rider = self.riders[0]
+        self.assertEqual(self.accept(rider, self.offers(rider)[0]).status_code, 200)
+        self.assertEqual(self.status(oid, "CANCELLED", self.cust).status_code, 200)
+        reply = self.client.post("/api/support/ask", headers=self.h(self.cust),
+                                 json={"order_id": oid, "question": "Where is my order?"})
+        snapshot = reply.json()["tool_calls"][0]["result"]
+        self.assertEqual(snapshot["status"], "CANCELLED")
+        self.assertIsNone(snapshot["location"])
+        self.assertIsNone(snapshot["rider_location"])
+
+    def test_worker_health(self):
+        from unittest.mock import Mock
+        with TestClient(create_app(replace(self.s, run_worker=True))) as client:
+            self.assertTrue(client.get("/health").json()["worker_alive"])
+            client.app.state.worker_thread = Mock()
+            client.app.state.worker_thread.is_alive.return_value = False
+            self.assertEqual(client.get("/health").status_code, 503)
+
+    def test_surge_prioritizes_longest_waiting_ready_order(self):
+        oldest, newer = self.ready(), self.ready()
+        with self.app.state.db.tx(write=True) as tx:
+            tx.execute("UPDATE orders SET ready_at=? WHERE id=?", (time.time()-90, oldest))
+            tx.execute("UPDATE dispatch_jobs SET run_at=0 WHERE order_id=?", (newer,))
+            self.assertEqual(self.worker.next_job(tx, time.time())["order_id"], newer)
+        self.worker.surge_threshold = 2
+        self.worker.step()
+        self.assertEqual(self.offers(self.riders[0])[0]["order_id"], oldest)
+
+    def test_route_batching_respects_distance_and_capacity(self):
+        self.worker.settings = replace(self.s, batch_route_km=2, offer_seconds=30)
+        with self.app.state.db.tx(write=True) as tx:
+            tx.execute("UPDATE actors SET capacity=2 WHERE id=?", (self.riders[0]["id"],))
+        first = self.ready()
+        self.worker.step()
+        far = self.ready()
+        with self.app.state.db.tx(write=True) as tx:
+            tx.execute("UPDATE orders SET drop_lat=18 WHERE id=?", (far,))
+        self.worker.step()
+        second = self.ready()
+        self.worker.step()
+        offers = self.offers(self.riders[0])
+        self.assertEqual({o["order_id"] for o in offers}, {first, second})
+        self.assertEqual(self.offers(self.riders[1])[0]["order_id"], far)
+        for offer in offers:
+            self.assertEqual(self.accept(self.riders[0], offer).status_code, 200)
+        self.ready()
+        self.worker.step()
+        self.assertFalse(self.offers(self.riders[0]))
 
     def test_offer_timeout_moves_to_next_rider(self):
         oid = self.ready()

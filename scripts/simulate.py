@@ -35,6 +35,7 @@ async def run(args):
     random.seed(41)
     started = time.monotonic()
     counts = defaultdict(int)
+    own_orders = set()
     assigned = {}
     delivered = set()
     violations = []
@@ -52,7 +53,7 @@ async def run(args):
         async def required(method, path, **kw):
             response = await call(method, path, **kw)
             if response.is_error:
-                raise RuntimeError(f"{method} {path}: {response.status_code} {response.text[:300]}")
+                raise RuntimeError(f"{method} {path}: {response.status_code}")
             return response.json()
 
         actors = await required("POST", "/api/eval/actors", json={"riders": args.riders,
@@ -75,12 +76,14 @@ async def run(args):
                 accepted = []
                 for offer in offers:
                     oid = offer["order_id"]
+                    if oid not in own_orders:
+                        continue
                     response = await call("POST", f"/api/riders/{rid}/offers/{offer['offer_id']}/accept",
                                           headers=headers(rider))
                     if response.status_code == 409:
                         continue
                     if response.is_error:
-                        raise RuntimeError(f"accept: {response.status_code} {response.text[:200]}")
+                        raise RuntimeError(f"accept: {response.status_code}")
                     if oid in assigned and assigned[oid] != rid:
                         violations.append(f"double assignment: {oid}")
                     result = response.json()
@@ -98,13 +101,14 @@ async def run(args):
                 for oid in accepted:
                     await required("POST", f"/api/orders/{oid}/status", headers=headers(rider), json={"status": "DELIVERED"})
                     delivered.add(oid)
+                    counts["last_delivery_seconds"] = round(time.monotonic()-started, 3)
                 await asyncio.sleep(0.65)
 
         async def guard(rider, i):
             try:
                 await rider_loop(rider, i)
             except Exception as exc:
-                errors.append(f"rider {rider['id']}: {exc}")
+                errors.append(f"rider {i}: {type(exc).__name__} {exc}")
 
         tasks = [asyncio.create_task(guard(rider, i)) for i, rider in enumerate(riders)]
 
@@ -116,6 +120,7 @@ async def run(args):
             order = await required("POST", "/api/orders", headers=headers(cust, **{"Idempotency-Key": str(uuid.uuid4())}),
                                    json={"restaurant_id": rest["id"], "pickup": NEAR, "delivery": drop, "total": 250})
             oid = order["id"]
+            own_orders.add(oid)
             counts["created"] += 1
             body = json.dumps({"id": str(uuid.uuid4()), "type": "payment.succeeded",
                                "data": {"order_id": oid, "amount": 250}}, separators=(",", ":")).encode()
@@ -129,7 +134,7 @@ async def run(args):
             try:
                 return await create_order(i)
             except Exception as exc:
-                errors.append(f"order {i}: {exc}")
+                errors.append(f"order {i}: {type(exc).__name__} {exc}")
                 return None
 
         try:
@@ -156,7 +161,8 @@ async def run(args):
               "double_assignment_or_capacity_violations": violations, "errors": errors[:20],
               "total_errors": len(errors)}
     print(json.dumps(report, indent=2))
-    if violations or errors or counts["verified_delivered"] != args.orders:
+    if (violations or errors or counts["verified_delivered"] != args.orders
+            or counts["last_delivery_seconds"] > args.timeout):
         raise SystemExit(1)
 
 
@@ -168,7 +174,11 @@ if __name__ == "__main__":
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--concurrency", type=int, default=32)
     parser.add_argument("--delivery-seconds", type=float, default=0.5)
+    parser.add_argument("--center", nargs=2, type=float, metavar=("LAT", "LNG"),
+                        help="Use a separate test area away from other riders")
     args = parser.parse_args()
+    if args.center:
+        NEAR = dict(zip(("lat", "lng"), args.center))
     if min(args.orders, args.riders, args.concurrency) < 1:
         parser.error("orders, riders and concurrency must be positive")
     asyncio.run(run(args))
