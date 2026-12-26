@@ -177,7 +177,7 @@ See DEPLOYMENT.md for full steps. Use paid or otherwise reliably always-on hosti
 | G2 200-order/100-rider simulator | Yes | See TEST_RESULTS.md |
 | Bonus Rate limit | Yes | Per actor, Redis fixed window; local fallback |
 | Bonus Route proximity batching | Optional | Set BATCH_ROUTE_KM=2; proximity heuristic, not optimal routing |
-| Bonus Surge-aware assignment | Prioritize longest READY wait among 16 due jobs under load | Local regression test |
+| Bonus Surge-aware assignment | Prioritize expiring offers and fresh orders under load, reserve every fourth turn for oldest due job | Local backlog and regression tests |
 
 ## AI usage log
 

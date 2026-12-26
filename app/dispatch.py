@@ -34,6 +34,18 @@ class Dispatcher:
                         ORDER BY run_at,order_id LIMIT ?""", (now, self.surge_threshold))
         if len(due) < self.surge_threshold:
             return due[0] if due else None
+        # Reserve every fourth turn for the oldest due job. Otherwise serve
+        # expiring reservations and first attempts ahead of empty-area retries.
+        if self.jobs_processed % 4 == 3:
+            return due[0]
+        urgent = tx.one("""SELECT j.order_id,j.run_at FROM dispatch_jobs j
+                           JOIN orders o ON o.id=j.order_id
+                           LEFT JOIN offers f ON f.order_id=j.order_id AND f.state='PENDING'
+                           WHERE j.run_at<=? AND (j.run_at=o.ready_at OR f.id IS NOT NULL)
+                           ORDER BY CASE WHEN f.id IS NULL THEN 1 ELSE 0 END,
+                                    j.run_at,j.order_id LIMIT 1""", (now,))
+        if urgent:
+            return urgent
         # Do not let older READY timestamps displace a due job indefinitely.
         if now - due[0]["run_at"] >= 1:
             return due[0]
@@ -109,12 +121,8 @@ class Dispatcher:
         # Avoid immediately re-offering to riders who let the deadline pass.
         already_tried = {r["rider_id"] for r in tx.all(
             "SELECT rider_id FROM offers WHERE order_id=? AND created_at>?", (oid, now-120))}
-        for rider, _ in nearby:
-            if rider in already_tried:
-                continue
-            actor = tx.one("SELECT * FROM actors WHERE id=? AND role='rider'", (rider,))
-            if not actor or active_load(tx, rider, now) >= actor["capacity"]:
-                continue
+        candidates = [r for r, _ in nearby if r not in already_tried]
+        for rider in self.available(tx, candidates, now):
             if not self.compatible_route(tx, rider, order, now):
                 continue
             offered_at = time.time()
@@ -124,10 +132,27 @@ class Dispatcher:
             queue(tx, oid, deadline)
             self.last_result = "offered"
             return True
-        # No rider yet: retry later. A job is never lost on process restart.
-        queue(tx, oid, now+2)
+        # Only back off old orders in empty areas. Stagger retries across
+        # workers and preserve the original short interval when riders exist.
+        delay = 2
+        if not nearby and order["ready_at"] is not None and now-order["ready_at"] >= 60:
+            delay = 12 + sum(oid.encode()) % 7
+        queue(tx, oid, now+delay)
         self.last_result = "no_capacity" if nearby else "no_online_riders"
-        return
+
+    def available(self, tx, candidates, now):
+        # Batch reads under the assignment lock, retaining Redis distance order.
+        for start in range(0, len(candidates), 64):
+            batch = candidates[start:start+64]
+            marks = ",".join("?" for _ in batch)
+            rows = tx.all(f"""SELECT a.id FROM actors a
+                WHERE a.role='rider' AND a.id IN ({marks}) AND a.capacity >
+                  (SELECT COUNT(*) FROM orders o WHERE o.rider_id=a.id
+                   AND o.status IN ('READY','PICKED_UP')) +
+                  (SELECT COUNT(*) FROM offers f WHERE f.rider_id=a.id
+                   AND f.state='PENDING' AND f.expires_at>?)""", (*batch, now))
+            free = {row["id"] for row in rows}
+            yield from (rider for rider in batch if rider in free)
 
     def drain(self, limit=64):
         for _ in range(limit):

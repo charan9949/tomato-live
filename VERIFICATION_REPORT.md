@@ -2,6 +2,14 @@
 
 ## 27 December 2026 · Competition checks
 
+### Backlog regression and recovery
+
+Repeated Railway checks after the first deployment missed the nearest offer deadline. A fresh order remained READY for a minute despite valid GPS updates. Worker metrics subsequently showed over 120 overdue jobs. With bounded reordering, Railway completed the signed order flow including nearest offer at 4.48s, reassignment at 37.18s from READY, rejection of late acceptance, moving SSE, grounded offline classification, delivery and terminal GPS privacy. The delay motivated priority for expired offers and first attempts, batched capacity reads and staggered retries for old empty areas.
+
+The updated code passed all 15 local tests. In an isolated Docker network with PostgreSQL 16 and Redis 7, the SSE smoke run changed ETA from 794s to 31s. With 200 additional unmatched READY orders, 100 riders delivered all 300 benchmark orders by 45.714s. The final audit completed at 49.96s with 573 pings, zero reported assignment or capacity violations, zero errors and zero due jobs. This measurement is local.
+
+### Earlier baseline
+
 These measurements use the repository simulator. The official evaluator may use different clients, locations and timing. Each run used fresh fixtures. Railway results below were measured before the GPS privacy, worker health and surge update.
 
 | Check | Observed result |

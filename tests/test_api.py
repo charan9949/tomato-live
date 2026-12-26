@@ -197,6 +197,28 @@ class Integration(unittest.TestCase):
         self.worker.step()
         self.assertEqual(self.offers(self.riders[0])[0]["order_id"], oldest)
 
+    def test_new_order_and_expiry_precede_empty_area_retries(self):
+        self.worker.surge_threshold = 2
+        old = [self.ready() for _ in range(2)]
+        fresh = self.ready()
+        now = time.time()
+        with self.app.state.db.tx(write=True) as tx:
+            for oid in old:
+                tx.execute("UPDATE orders SET ready_at=?,pickup_lat=0 WHERE id=?", (now-120, oid))
+                tx.execute("UPDATE dispatch_jobs SET run_at=? WHERE order_id=?", (now-10, oid))
+        self.worker.step()
+        self.assertEqual(self.offers(self.riders[0])[0]["order_id"], fresh)
+        with self.app.state.db.tx(write=True) as tx:
+            tx.execute("UPDATE offers SET expires_at=? WHERE order_id=?", (now-1, fresh))
+            tx.execute("UPDATE dispatch_jobs SET run_at=? WHERE order_id=?", (now-1, fresh))
+        self.worker.step()
+        self.assertEqual(self.offers(self.riders[1])[0]["order_id"], fresh)
+        self.worker.step()
+        with self.app.state.db.tx() as tx:
+            retry = tx.one("SELECT MAX(run_at) AS due FROM dispatch_jobs WHERE order_id<>?", (fresh,))
+            self.assertGreaterEqual(retry["due"], now+12)
+            self.assertLess(retry["due"], now+20)
+
     def test_route_batching_respects_distance_and_capacity(self):
         self.worker.settings = replace(self.s, batch_route_km=2, offer_seconds=30)
         with self.app.state.db.tx(write=True) as tx:
