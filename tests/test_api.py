@@ -148,6 +148,21 @@ class Integration(unittest.TestCase):
         self.assertIsNone(snapshot["location"])
         self.assertIsNone(snapshot["rider_location"])
 
+    def test_failed_job_does_not_block_next_order(self):
+        from unittest.mock import patch
+        first, second = self.ready(), self.ready()
+        with self.app.state.db.tx(write=True) as tx:
+            tx.execute("UPDATE dispatch_jobs SET run_at=0 WHERE order_id=?", (first,))
+        with patch.object(self.worker.locations, "nearby", side_effect=TimeoutError()):
+            with self.assertLogs("app.dispatch", level="ERROR"):
+                self.worker.step()
+        self.worker.step()
+        self.assertEqual(self.offers(self.riders[0])[0]["order_id"], second)
+        self.assertEqual(self.worker.last_failure, "TimeoutError")
+        with self.app.state.db.tx() as tx:
+            retry = tx.one("SELECT run_at FROM dispatch_jobs WHERE order_id=?", (first,))
+            self.assertGreater(retry["run_at"], time.time())
+
     def test_worker_health(self):
         from unittest.mock import Mock
         with TestClient(create_app(replace(self.s, run_worker=True))) as client:

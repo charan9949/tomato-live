@@ -144,7 +144,11 @@ def create_app(settings=None):
         return {"status": "ok", "database": "postgresql" if db.pg else "sqlite",
                 "location_store": "redis" if locations.redis else "sqlite",
                 "eval_enabled": settings.eval_enabled, "embedded_worker": settings.run_worker,
-                "worker_alive": worker_alive}
+                "worker_alive": worker_alive,
+                "dispatch": {"last_result": worker.last_result,
+                             "seconds_since_poll": round(time.monotonic()-worker.last_progress, 2),
+                             "failures": worker.failures, "last_failure": worker.last_failure}
+                if worker_alive else None}
 
     @app.post("/api/eval/actors")
     def actors(data: ActorRequest):
