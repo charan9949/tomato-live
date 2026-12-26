@@ -1,0 +1,41 @@
+name: Verify backend
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -v
+      - name: Start real PostgreSQL and Redis deployment
+        run: |
+          cp .env.example .env
+          sed -i 's/^WEBHOOK_SECRET=.*/WEBHOOK_SECRET=ci-local-mock-only/' .env
+          sed -i 's/^JWT_SECRET=.*/JWT_SECRET=ci-local-jwt-only-not-for-production-2026/' .env
+          docker compose up --build -d
+          for i in {1..60}; do
+            if curl -fsS http://localhost:8000/health; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Live SSE smoke test
+        env:
+          WEBHOOK_SECRET: ci-local-mock-only
+        run: python -m scripts.smoke_live
+      - name: Load simulation on PostgreSQL and Redis
+        env:
+          WEBHOOK_SECRET: ci-local-mock-only
+        run: |
+          sleep 62 # Let the smoke-test rider go offline before seeding load actors.
+          python scripts/simulate.py --riders 100 --orders 300 --timeout 120
+      - name: Service logs
+        if: always()
+        run: docker compose logs --tail=150
+      - if: always()
+        run: docker compose down -v
