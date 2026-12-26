@@ -89,7 +89,9 @@ Customer and restaurant can cancel before pickup; admin can perform authorized t
 
 ### Location and real-time
 
-Each 5-second ping updates the Redis GEO position and heartbeat atomically, using three keys plus TTL. A Redis spatial query selects nearby candidates without walking the entire city, and pipelined ZSCORE filters anyone with last seen older than 60 seconds. A scheduled Lua cleanup removes aged index members atomically so racing fresh pings are not deleted. The GPS endpoint performs no relational lookup for a valid rider JWT in production. It does not store historical trails.
+Each 5-second ping atomically updates Redis GEO, a heartbeat sorted set and an expiring coordinate hash. A Lua script reads nearby riders and filters stale heartbeats in one Redis operation. Pipelined hash reads confirm the latest distance and freshness. If no online GEO candidates appear, the worker checks recent heartbeats in batches of 256 and applies the same distance and freshness rules. This fallback can cost a scan of the active fleet in empty areas. The worker counts successful recoveries in the health response. A scheduled Lua cleanup prunes aged members. The normal GPS path for a rider JWT skips relational queries and stores only the latest location.
+
+A failed dispatch transaction rolls back its changes. The worker defers the same job by five seconds only if its original queue timestamp still matches, so it cannot recreate cancelled jobs. Health reports seconds since a successful poll, the last decision and exception class, and failure counts without disclosing order data.
 
 SSE subscribers receive a full 1-second snapshot. This is a pull-based server stream, so reconnects need no replay offset; status and ETA reflect current authoritative data. SSE does not keep a DB connection open between events. The approximate ETA uses straight-line distance, a road factor, a mean speed and the pickup leg when needed. It becomes null for offline/unassigned riders and zero after delivery.
 

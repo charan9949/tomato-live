@@ -13,6 +13,7 @@ class Locations:
     def __init__(self, settings, db):
         self.db = db
         self.offline = settings.offline_seconds
+        self.geo_recoveries = 0
         self.redis = None
         if settings.redis_url:
             import redis
@@ -53,17 +54,46 @@ class Locations:
     def nearby(self, lat, lng, radius, now, tx=None):
         cutoff = now-self.offline
         if self.redis:
-            hits = self.redis.geosearch("tomato:geo", longitude=lng, latitude=lat,
-                                         radius=radius, unit="km", sort="ASC", withdist=True)
-            with self.redis.pipeline(transaction=False) as p:
-                for rider, _ in hits:
-                    p.zscore("tomato:seen", rider)
-                times = p.execute()
-            return [(rider, float(dist)) for (rider, dist), seen in zip(hits, times)
-                    if seen is not None and seen > cutoff]
+            # Read candidate IDs and heartbeats from one Redis snapshot.
+            ids = self.redis.eval("""
+                local ids=redis.call('GEOSEARCH',KEYS[1],'FROMLONLAT',ARGV[1],ARGV[2],
+                                     'BYRADIUS',ARGV[3],'km','ASC')
+                local online={}
+                for _,id in ipairs(ids) do
+                    local seen=redis.call('ZSCORE',KEYS[2],id)
+                    if seen and tonumber(seen)>tonumber(ARGV[4]) then
+                        table.insert(online,id)
+                    end
+                end
+                return online
+                """, 2, "tomato:geo", "tomato:seen", lng, lat, radius, cutoff)
+            if ids:
+                return self.distances(ids, lat, lng, radius, cutoff)
+            # Recover from a missing GEO index using active heartbeats only.
+            # The expiring hash must independently confirm freshness and radius.
+            active = self.redis.zrangebyscore("tomato:seen", f"({cutoff}", "+inf")
+            matches = self.distances(active, lat, lng, radius, cutoff)
+            if matches:
+                self.geo_recoveries += 1
+            return matches
         rows = tx.all("SELECT * FROM local_locations WHERE seen_at>?", (cutoff,))
         matches = [(r["rider_id"], distance_km(lat, lng, r["lat"], r["lng"])) for r in rows]
         return sorted((x for x in matches if x[1] <= radius), key=lambda x: (x[1], x[0]))
+
+    def distances(self, ids, lat, lng, radius, cutoff):
+        matches = []
+        for start in range(0, len(ids), 256):
+            batch = ids[start:start+256]
+            with self.redis.pipeline(transaction=False) as pipe:
+                for rider in batch:
+                    pipe.hmget("tomato:loc:" + rider, "lat", "lng", "seen_at")
+                for rider, (x, y, seen) in zip(batch, pipe.execute()):
+                    if x is None or y is None or seen is None or float(seen) <= cutoff:
+                        continue
+                    distance = distance_km(lat, lng, float(x), float(y))
+                    if distance <= radius:
+                        matches.append((rider, distance))
+        return sorted(matches, key=lambda item: (item[1], item[0]))
 
     def cleanup(self):
         if self.redis:

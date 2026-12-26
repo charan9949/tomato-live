@@ -146,6 +146,7 @@ def create_app(settings=None):
                 "eval_enabled": settings.eval_enabled, "embedded_worker": settings.run_worker,
                 "worker_alive": worker_alive,
                 "dispatch": {"last_result": worker.last_result,
+                             "geo_recoveries": locations.geo_recoveries,
                              "seconds_since_poll": round(time.monotonic()-worker.last_progress, 2),
                              "failures": worker.failures, "last_failure": worker.last_failure}
                 if worker_alive else None}

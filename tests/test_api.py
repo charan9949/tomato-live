@@ -163,6 +163,20 @@ class Integration(unittest.TestCase):
             retry = tx.one("SELECT run_at FROM dispatch_jobs WHERE order_id=?", (first,))
             self.assertGreater(retry["run_at"], time.time())
 
+    def test_missing_geo_index_checks_distance_and_heartbeat(self):
+        from unittest.mock import MagicMock
+        from app.geo import Locations
+        locations = Locations(self.s, None)
+        locations.redis = MagicMock()
+        locations.redis.eval.return_value = []
+        locations.redis.zrangebyscore.return_value = ["far", "second", "first", "stale", "missing"]
+        pipe = locations.redis.pipeline.return_value.__enter__.return_value
+        pipe.execute.return_value = [(5, 0, 99), (.01, 0, 99), (0, 0, 99),
+                                     (0, 0, 40), (None, None, None)]
+        found = locations.nearby(0, 0, 10, 100)
+        self.assertEqual([r for r, _ in found], ["first", "second"])
+        self.assertEqual(locations.geo_recoveries, 1)
+
     def test_worker_health(self):
         from unittest.mock import Mock
         with TestClient(create_app(replace(self.s, run_worker=True))) as client:
